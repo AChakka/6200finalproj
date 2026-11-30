@@ -45,8 +45,9 @@ def show_record(store, username):
     print(f"   stored hash ... {preview}")
     print(f"   migrated_at ... {row['migrated_at'] or '(never)'}")
     print(f"   fail count .... {row['failed_attempts']}")
-    locked = bool(row["locked_until"] and row["locked_until"] > time.time())
-    print(f"   locked ........ {'YES' if locked else 'no'}")
+    wait = row["retry_after"] - time.time()
+    print(f"   throttled ..... {('yes, ' + f'{wait:.0f}s') if wait > 0 else 'no'}")
+    print(f"   reset needed .. {'YES (known-weak password)' if row['force_reset'] else 'no'}")
     print("-" * 58)
     return row
 
@@ -72,11 +73,13 @@ def do_login(store, username, wrong):
         LoginResult.OK: "SUCCESS (already modern; verified with Argon2id)",
         LoginResult.MIGRATED: "SUCCESS (verified, then rehashed to Argon2id)",
         LoginResult.BAD_PASSWORD: "REJECTED (wrong password)",
-        LoginResult.ACCOUNT_LOCKED: "LOCKED (too many failures)",
+        LoginResult.THROTTLED: "THROTTLED (backoff delay in effect)",
         LoginResult.RATE_LIMITED: "RATE-LIMITED (too many requests from this IP)",
         LoginResult.NO_SUCH_USER: "REJECTED (no such user)",
     }
     print(f"   result ........ {pretty.get(result, result)}")
+    if result in (LoginResult.OK, LoginResult.MIGRATED) and svc.reset_required(username):
+        print("   note .......... password is known-weak, user must reset it now")
     print(f"   scheme before . {before}")
     if before != after:
         print(f"   scheme after .. {after}   (migrated on this login)")

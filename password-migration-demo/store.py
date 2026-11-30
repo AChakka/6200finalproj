@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS users (
     created_at      REAL NOT NULL,
     migrated_at     REAL,
     failed_attempts INTEGER NOT NULL DEFAULT 0,
-    locked_until    REAL NOT NULL DEFAULT 0
+    retry_after     REAL NOT NULL DEFAULT 0,
+    force_reset     INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -44,12 +45,12 @@ class Store:
             c.execute("DROP TABLE IF EXISTS users")
             c.executescript(SCHEMA)
 
-    def add_user(self, username, scheme, hash_value):
+    def add_user(self, username, scheme, hash_value, force_reset=0):
         with self._conn() as c:
             c.execute(
                 "INSERT OR REPLACE INTO users "
-                "(username, scheme, hash, created_at) VALUES (?,?,?,?)",
-                (username, scheme, hash_value, time.time()),
+                "(username, scheme, hash, created_at, force_reset) VALUES (?,?,?,?,?)",
+                (username, scheme, hash_value, time.time(), int(force_reset)),
             )
 
     def get(self, username):
@@ -81,7 +82,7 @@ class Store:
             c.execute(
                 "UPDATE users "
                 "SET scheme='argon2id', hash=?, migrated_at=?, "
-                "    failed_attempts=0, locked_until=0 "
+                "    failed_attempts=0, retry_after=0 "
                 "WHERE username=?",
                 (argon2_hash, time.time(), username),
             )
@@ -100,16 +101,26 @@ class Store:
                 (wrapped_hash, time.time(), username),
             )
 
-    def record_failure(self, username, failed_attempts, locked_until):
+    def record_failure(self, username, failed_attempts, retry_after):
         with self._conn() as c:
             c.execute(
-                "UPDATE users SET failed_attempts=?, locked_until=? WHERE username=?",
-                (failed_attempts, locked_until, username),
+                "UPDATE users SET failed_attempts=?, retry_after=? WHERE username=?",
+                (failed_attempts, retry_after, username),
             )
 
     def clear_failures(self, username):
         with self._conn() as c:
             c.execute(
-                "UPDATE users SET failed_attempts=0, locked_until=0 WHERE username=?",
+                "UPDATE users SET failed_attempts=0, retry_after=0 WHERE username=?",
                 (username,),
+            )
+
+    def reset_password(self, username, argon2_hash):
+        # Used when a flagged account chooses a new password; clears the flag.
+        with self._conn() as c:
+            c.execute(
+                "UPDATE users SET scheme='argon2id', hash=?, migrated_at=?, "
+                "    force_reset=0, failed_attempts=0, retry_after=0 "
+                "WHERE username=?",
+                (argon2_hash, time.time(), username),
             )

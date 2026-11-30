@@ -105,6 +105,24 @@ def badge(scheme):
     return f'<span class="badge b-{scheme}">{scheme}</span>'
 
 
+def reset_card(username):
+    return f"""
+    <div class="alert warn">This password is on a known-weak list, so you must
+       choose a new one before continuing. Normal accounts never see this step.</div>
+    <div class="card">
+      <h1>Choose a new password</h1>
+      <p class="muted">Signed in as {username}. The account has already been
+         migrated to Argon2id; this reset is the targeted part of our policy.</p>
+      <form method="post" action="{url_for('reset')}">
+        <input type="hidden" name="username" value="{username}">
+        <label>New password</label>
+        <input type="password" name="newpw">
+        <button type="submit">Set new password</button>
+      </form>
+    </div>
+    """
+
+
 @app.route("/")
 def index():
     return redirect(url_for("login"))
@@ -133,15 +151,18 @@ def login():
                      'already Argon2id; verified normally.</div>')
         elif result == LoginResult.BAD_PASSWORD:
             alert = '<div class="alert bad">Wrong password.</div>'
-        elif result == LoginResult.ACCOUNT_LOCKED:
-            alert = ('<div class="alert warn">Account locked after too many '
-                     'failures.</div>')
+        elif result == LoginResult.THROTTLED:
+            alert = ('<div class="alert warn">Too many tries. Wait a few seconds '
+                     'and try again; the delay grows but is capped and clears on '
+                     'a correct login.</div>')
         elif result == LoginResult.RATE_LIMITED:
             alert = ('<div class="alert warn">Rate limited: too many requests '
                      'from this IP.</div>')
         else:
             alert = '<div class="alert bad">No such user.</div>'
         prefill = username
+        if result in (LoginResult.OK, LoginResult.MIGRATED) and svc.reset_required(username):
+            return page(reset_card(username))
 
     body = f"""
     {alert}
@@ -159,6 +180,20 @@ def login():
       </form>
     </div>
     """
+    return page(body)
+
+
+@app.route("/reset", methods=["POST"])
+def reset():
+    username = request.form.get("username", "")
+    newpw = request.form.get("newpw", "")
+    if username and newpw:
+        svc.reset_password(username, newpw)
+    body = (f'<div class="alert ok">Password updated for {username}. The '
+            f'known-weak flag is cleared.</div>'
+            f'<div class="card"><h1>Done</h1>'
+            f'<p class="muted">Back to the <a class="user" href="{url_for("login")}">login</a> '
+            f'or the <a class="user" href="{url_for("admin")}">admin page</a>.</p></div>')
     return page(body)
 
 
@@ -254,6 +289,7 @@ def user(username):
         <tr><th>Stored hash</th><td><code>{r['hash']}</code></td></tr>
         <tr><th>Migrated at</th><td class="muted">{r['migrated_at'] or '(never)'}</td></tr>
         <tr><th>Failed attempts</th><td>{r['failed_attempts']}</td></tr>
+        <tr><th>Reset required</th><td>{'yes, known-weak password' if r['force_reset'] else 'no'}</td></tr>
         <tr><th>Known password (demo)</th><td><code>{pw}</code></td></tr>
       </table>
       <form method="get" action="{url_for('login')}" style="margin-top:8px">

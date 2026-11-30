@@ -50,10 +50,12 @@ def build(group_number, num_users, seed=1337):
         if rng.random() < weak_fraction:
             password = rng.choice(COMMON_POOL)
             weak_count += 1
+            force_reset = 1   # known-weak password: must reset on next login
         else:
             password = strong_password()
+            force_reset = 0
         plaintexts[username] = password
-        store.add_user(username, "md5", md5_hex(password))
+        store.add_user(username, "md5", md5_hex(password), force_reset=force_reset)
 
     with open("plaintexts.json", "w", encoding="utf-8") as fh:
         json.dump(plaintexts, fh, indent=2)
@@ -68,6 +70,7 @@ def build(group_number, num_users, seed=1337):
     print(f" Users ............. {num_users}")
     print(f" Weak passwords .... {weak_count}")
     print(f" Strong passwords .. {num_users - weak_count}")
+    print(f" Flagged to reset .. {weak_count}  (known-weak: reset on next login)")
     print(f" Distinct MD5s ..... {distinct_hashes}  "
           f"(< {num_users}: reused passwords collide under unsalted MD5)")
     print(f" DB file ........... {config.DB_PATH}")

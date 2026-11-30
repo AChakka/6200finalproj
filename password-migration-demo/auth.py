@@ -1,4 +1,4 @@
-"""Login service: verification, rehash-on-login, lockout and rate limiting."""
+"""Login service: verification, rehash-on-login, backoff throttling, resets."""
 
 import hashlib
 import hmac
@@ -17,12 +17,26 @@ class LoginResult:
     MIGRATED = "ok_migrated"
     BAD_PASSWORD = "bad_password"
     NO_SUCH_USER = "no_such_user"
-    ACCOUNT_LOCKED = "account_locked"
+    THROTTLED = "throttled"
     RATE_LIMITED = "rate_limited"
 
 
 def _md5_hex(password):
     return hashlib.md5(password.encode("utf-8")).hexdigest()
+
+
+def backoff_delay(failed_attempts):
+    """Seconds to wait after this many consecutive failures.
+
+    The first FAIL_THRESHOLD misses cost nothing, so ordinary typos are not
+    punished. After that the delay doubles each time and is capped, and it is
+    cleared on a correct login, so a real user is never locked out for good.
+    """
+    over = failed_attempts - config.FAIL_THRESHOLD
+    if over <= 0:
+        return 0.0
+    return min(config.BACKOFF_CAP_SECONDS,
+               config.BACKOFF_BASE_SECONDS * (2 ** (over - 1)))
 
 
 class LoginService:
@@ -57,8 +71,8 @@ class LoginService:
             self.ph.hash(password)
             return LoginResult.NO_SUCH_USER
 
-        if row["locked_until"] and time.time() < row["locked_until"]:
-            return LoginResult.ACCOUNT_LOCKED
+        if row["retry_after"] and time.time() < row["retry_after"]:
+            return LoginResult.THROTTLED
 
         if row["scheme"] == "md5":
             return self._login_md5(row, password)
@@ -98,8 +112,15 @@ class LoginService:
 
     def _register_failure(self, row):
         fails = row["failed_attempts"] + 1
-        locked_until = 0.0
-        if fails >= config.MAX_FAILS_PER_ACCOUNT:
-            locked_until = time.time() + config.ACCOUNT_LOCK_SECONDS
-        self.store.record_failure(row["username"], fails, locked_until)
-        return LoginResult.ACCOUNT_LOCKED if locked_until else LoginResult.BAD_PASSWORD
+        delay = backoff_delay(fails)
+        retry_after = time.time() + delay if delay else 0.0
+        self.store.record_failure(row["username"], fails, retry_after)
+        return LoginResult.THROTTLED if delay else LoginResult.BAD_PASSWORD
+
+    def reset_required(self, username):
+        row = self.store.get(username)
+        return bool(row and row["force_reset"])
+
+    def reset_password(self, username, new_password):
+        """Set a new password and clear the reset flag."""
+        self.store.reset_password(username, self.ph.hash(new_password))

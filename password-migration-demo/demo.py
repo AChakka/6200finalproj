@@ -6,6 +6,7 @@
 
 import argparse
 import json
+import time
 
 from argon2 import PasswordHasher
 
@@ -13,7 +14,7 @@ import config
 import generate_users
 import crack_demo
 from store import Store
-from auth import LoginService, LoginResult
+from auth import LoginService, LoginResult, backoff_delay
 
 
 def banner(text):
@@ -67,12 +68,17 @@ def main():
 
     banner("STEP 5  Online defenses for the migration window")
     victim = next(r["username"] for r in store.all_rows() if r["scheme"] == "md5")
-    print(f" Hammering {victim} with wrong passwords from one IP:")
-    for i in range(1, config.MAX_FAILS_PER_ACCOUNT + 2):
+    print(f" First wrong-password attempts on {victim}:")
+    for i in range(1, config.FAIL_THRESHOLD + 2):
         res = svc.login(victim, "not-the-password", ip="203.0.113.9")
         print(f"   attempt {i}: {res}")
-    print(f" -> account locked after {config.MAX_FAILS_PER_ACCOUNT} fails "
-          f"({config.ACCOUNT_LOCK_SECONDS}s).")
+    svc.store.clear_failures(victim)
+    print(f"\n Backoff after N failures in a row "
+          f"(first {config.FAIL_THRESHOLD} free, cap {config.BACKOFF_CAP_SECONDS}s):")
+    for n in range(1, 9):
+        print(f"   {n} failures -> wait {backoff_delay(n):.0f}s before the next try")
+    print(" The delay is capped and resets on a correct login, so the real user")
+    print(" is never locked out and the lock cannot be turned into a DoS.")
 
     print(f"\n Flooding the login endpoint from one IP "
           f"(limit {config.MAX_REQUESTS_PER_IP}/{config.IP_WINDOW_SECONDS}s):")
